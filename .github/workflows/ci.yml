@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt
+      - run: pytest -v
+
+  docker-extract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t boc-extract .
+      - name: Run extract in Docker (last 7 days)
+        run: |
+          mkdir -p data
+          docker run --rm -v "$PWD/data:/app/data" boc-extract
+          ls -l data
+      - name: Show the Parquet contents
+        run: |
+          pip install pandas pyarrow
+          python -c "import pandas as pd, glob; [print(f, pd.read_parquet(f).to_string(), sep='\n') for f in glob.glob('data/*.parquet')]"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rates-parquet
+          path: data/*.parquet
+          if-no-files-found: warn
