@@ -21,14 +21,18 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# bq writes warnings and progress to stderr. Under "Stop", Windows PowerShell 5.1
+# turns any redirected native stderr line into a terminating error, so bq calls
+# run under "Continue" and success is judged by the exit code alone.
 function Invoke-Bq {
-    & bq --project_id=$ProjectId --location=$Location @args
+    $saved = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try { & bq --project_id=$ProjectId --location=$Location @args }
+    finally { $ErrorActionPreference = $saved }
     if ($LASTEXITCODE -ne 0) { throw "bq $($args -join ' ') failed (exit $LASTEXITCODE)" }
 }
 
-# True if `bq show` finds the dataset/table. Errors are expected when it is missing,
-# so stderr is discarded with "Continue" (Windows PowerShell 5.1 would otherwise
-# turn bq's stderr into a terminating error under "Stop").
+# True if `bq show` finds the dataset/table (a missing one exits non-zero).
 function Test-BqExists([string]$Ref) {
     $saved = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
