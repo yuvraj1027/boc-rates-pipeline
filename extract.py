@@ -4,6 +4,10 @@ Series:
     FXUSDCAD  USD/CAD daily exchange rate
     V39079    Target for the overnight rate (policy interest rate)
 
+Output: one Parquet file per observation date, data/raw/rates_YYYY-MM-DD.parquet,
+with columns obs_date (DATE), series (STRING), value (FLOAT64). One file per day
+means a day can be re-extracted and re-loaded into its BigQuery partition on its own.
+
 Usage:
     python extract.py                                   # last 7 days
     python extract.py --start 2026-11-23 --end 2026-11-29
@@ -19,7 +23,7 @@ import requests
 VALET_URL = "https://www.bankofcanada.ca/valet/observations/{series}/json"
 SERIES = ("FXUSDCAD", "V39079")
 TIMEOUT_SECONDS = 10
-COLUMNS = ["date", "series", "value"]
+COLUMNS = ["obs_date", "series", "value"]
 
 
 def fetch_observations(start: date, end: date, series=SERIES) -> dict:
@@ -50,18 +54,25 @@ def to_rows(payload: dict) -> pd.DataFrame:
             raw = cell.get("v")
             if raw is None or str(raw).strip() == "":
                 continue
-            rows.append({"date": day, "series": key, "value": float(raw)})
+            rows.append({"obs_date": day, "series": key, "value": float(raw)})
 
     df = pd.DataFrame(rows, columns=COLUMNS)
-    df["date"] = pd.to_datetime(df["date"])
+    # Plain dates (not timestamps) so Parquet stores DATE and BigQuery can
+    # partition on obs_date by day.
+    df["obs_date"] = pd.to_datetime(df["obs_date"]).dt.date
     df["value"] = df["value"].astype("float64")
     return df
 
 
-def save_parquet(df: pd.DataFrame, path: Path) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(path, index=False)
-    return path
+def save_daily_parquet(df: pd.DataFrame, out_dir: Path) -> list[Path]:
+    """Write one file per obs_date: out_dir/rates_YYYY-MM-DD.parquet."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    paths = []
+    for day, day_df in df.groupby("obs_date", sort=True):
+        path = out_dir / f"rates_{day.isoformat()}.parquet"
+        day_df.to_parquet(path, index=False)
+        paths.append(path)
+    return paths
 
 
 def main(argv=None) -> None:
@@ -69,7 +80,7 @@ def main(argv=None) -> None:
     today = date.today()
     parser.add_argument("--start", type=date.fromisoformat, default=today - timedelta(days=7))
     parser.add_argument("--end", type=date.fromisoformat, default=today - timedelta(days=1))
-    parser.add_argument("--out-dir", type=Path, default=Path(__file__).parent / "data")
+    parser.add_argument("--out-dir", type=Path, default=Path(__file__).parent / "data" / "raw")
     args = parser.parse_args(argv)
 
     if args.start > args.end:
@@ -83,8 +94,10 @@ def main(argv=None) -> None:
               "(weekend or holiday?). Nothing to save.")
         return
 
-    out = save_parquet(df, args.out_dir / f"rates_{args.start}_{args.end}.parquet")
-    print(f"Saved {len(df)} rows to {out}")
+    paths = save_daily_parquet(df, args.out_dir)
+    print(f"Saved {len(df)} rows to {len(paths)} files in {args.out_dir}")
+    for path in paths:
+        print(f"  {path.name}")
 
 
 if __name__ == "__main__":
